@@ -433,24 +433,19 @@
 				}, svg = DATAMatrix( data ), elapsed = performance.now() - time,
 				view = svg.viewBox.baseVal,
 				matrix = { width:view.width - 2 * data.pad, height:view.height - 2 * data.pad },
-				info = inspect( svg, matrix ), scroll = tabBody.scrollTop;
+				scroll = tabBody.scrollTop;
 
+				if( !matrix.width || !matrix.height ) throw new Error('Message exceeds Data Matrix capacity.');
 				output = new XMLSerializer().serializeToString( svg );
-				if( contours.checked ) DataMatrixDemoContourPreview( svg );
 				box.replaceChildren( svg );
                 box.setAttribute('aria-label',matrix.height+' × '+matrix.width+' · Generated Data Matrix ECC 200');
-				get('version').textContent = matrix.width === matrix.height ? 'Square' : info.dmre ? 'DMRE' : 'Rectangle';
-				patch( get('overview'), info.overview );
-				patch( get('metadata'), info.metadata );
-				patch( get('decoded'), info.decoded );
-				get('actual').textContent = info.actual;
+				get('version').textContent = matrix.width === matrix.height ? 'Square' : 'Rectangle';
 				get('matrix').textContent = matrix.height + ' × ' + matrix.width;
 				get('size').textContent = ( new Blob( [output] ).size / 1024 ).toFixed( 2 ) + ' KB';
 				get('time').textContent = elapsed.toFixed( 1 ) + ' ms';
 				setStatus( '' );
 				get('scan-note').textContent = opaque.checked ? 'Use a light background when placing a transparent Data Matrix.' : 'Use dark modules on a light background with a clear quiet zone.';
 				hint( data );
-				tabBody.scrollTop = scroll;
 				save.disabled = copySvg.disabled = copyCode.disabled = false;
 			} catch( e ) {
                 box.replaceChildren();
@@ -460,18 +455,78 @@
 				get('count').textContent = 'Could not generate Data Matrix. ' + ( e.message || e );
 				txt.setAttribute('aria-invalid', 'true');
 				setStatus( '' );
+				return;
 			}
+
+			/* Diagnostics must never invalidate a generated SVG. */
+			try {
+				var info = inspect( svg, matrix );
+				if( info.dmre ) get('version').textContent = 'DMRE';
+				patch( get('overview'), info.overview );
+				patch( get('metadata'), info.metadata );
+				patch( get('decoded'), info.decoded );
+				get('actual').textContent = info.actual;
+			} catch( e ) {
+				['overview','metadata','decoded'].forEach(function(id) { get(id).replaceChildren(); });
+				get('actual').textContent = 'Could not inspect SVG. ' + ( e.message || e );
+			}
+			if( contours.checked ) {
+				try {
+					DataMatrixDemoContourPreview( svg );
+				} catch( e ) {
+					get('actual').textContent += ' Contour preview unavailable.';
+				}
+			}
+			tabBody.scrollTop = scroll;
+		},
+
+		/* Scan the generated m/M, h, v, z contours using SVG's nonzero fill rule. */
+		readModules = function( svg, width, height ) {
+
+			var path = svg.lastElementChild.getAttribute('d'),
+			loops = /([mM])(-?\d+)(?:,|(?=-))(-?\d+)((?:[hv]-?\d+)+z)/y,
+			lines = /([hv])(-?\d+)|z/g,
+			stride = width + 1, cells = new Int16Array( stride * height ),
+			x0 = 0, y0 = 0, loop, line, x, y, end, step;
+
+			do {
+				loop = loops.exec( path );
+				if( !loop ) throw new Error('Invalid SVG contour.');
+				if( loop[1] === 'M' ) x0 = y0 = 0;
+				x0 += +loop[2];
+				y0 += +loop[3];
+				x = x0;
+				y = y0;
+
+				while( ( line = lines.exec( loop[4] ) ) ) {
+					if( line[1] === 'h' ) {
+						x += +line[2];
+						continue;
+					}
+					/* Count signed vertical crossings, including the closing edge. */
+					if( !line[1] && x !== x0 && y !== y0 ) throw new Error('Diagonal SVG closure.');
+					end = line[1] ? y + +line[2] : y0;
+					var row = Math.min(y,end), stop = Math.max(y,end);
+					if( x < 0 || x > width || row < 0 || stop > height )
+						throw new Error('SVG contour outside matrix.');
+					step = end > y ? 1 : -1;
+					for( ; row < stop; row++ )
+						cells[ row * stride + x ] += step;
+					y = end;
+				}
+			} while( loops.lastIndex < path.length );
+
+			for( y = 0; y < height; y++ )
+				for( x = 1; x < width; x++ )
+					cells[ y * stride + x ] += cells[ y * stride + x - 1 ];
+
+			return function( x, y ) { return +!!cells[ y * stride + x ]; };
 		},
 
         inspect = function(svg, matrix) {
-            if(!matrix.width || !matrix.height) throw new Error('Message exceeds Data Matrix capacity.');
             var overview=document.createDocumentFragment(),metadata=document.createDocumentFragment(),decodedView=document.createDocumentFragment();
             function row(label,value,brief) { var dt=document.createElement('dt'),dd=document.createElement('dd'); dt.textContent=label; dd.textContent=value; (brief?overview:metadata).append(dt,dd); }
-            var canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
-            canvas.width=matrix.width; canvas.height=matrix.height;
-            ctx.fill(new Path2D(svg.lastElementChild.getAttribute('d')));
-            var pixels=ctx.getImageData(0,0,matrix.width,matrix.height).data;
-            var cell=function(x,y) { return pixels[(y*matrix.width+x)*4+3]>127?1:0; };
+            var cell = readModules( svg, matrix.width, matrix.height );
             var info=DataMatrixDemoInfo(cell,matrix.width,matrix.height), decoded=info.decoded;
             row('Error correction','ECC 200 · Reed–Solomon',true);
             row('Finder borders',info.bordersValid?'Valid':'Mismatch',true);
