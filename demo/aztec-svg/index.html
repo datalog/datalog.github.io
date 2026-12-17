@@ -485,23 +485,18 @@
 				}
 
 				var svg = AztecCode( data ), elapsed = performance.now() - time,
-				info = inspect( svg ), scroll = tabBody.scrollTop;
+				matrix = svg.viewBox.baseVal.width - 2 * data.pad,
+				scroll = tabBody.scrollTop;
 
 				output = new XMLSerializer().serializeToString( svg );
-				if( contours.checked ) AztecDemoContourPreview( svg );
 				box.replaceChildren( svg );
-				box.setAttribute( 'aria-label', info.actual + ' · Generated Aztec symbol' );
-				get('version').textContent = info.family;
-				patch( get('overview'), info.overview );
-				patch( get('metadata'), info.metadata );
-				patch( get('decoded'), info.decoded );
-				get('actual').textContent = info.actual;
-				get('matrix').textContent = info.size + ' × ' + info.size;
+				box.setAttribute( 'aria-label', matrix + ' × ' + matrix + ' · Generated Aztec symbol' );
+				get('version').textContent = '—';
+				get('matrix').textContent = matrix + ' × ' + matrix;
 				get('size').textContent = ( new Blob( [output] ).size / 1024 ).toFixed( 2 ) + ' KB';
 				get('time').textContent = elapsed.toFixed( 1 ) + ' ms';
 				setStatus( '' );
 				hint( data );
-				tabBody.scrollTop = scroll;
 				save.disabled = copySvg.disabled = copyCode.disabled = false;
 			} catch( e ) {
 				box.replaceChildren();
@@ -511,7 +506,30 @@
 				get('count').textContent = 'Could not generate the Aztec symbol. ' + ( e.message || e );
 				txt.setAttribute('aria-invalid', 'true');
 				setStatus( '' );
+				return;
 			}
+
+			/* Diagnostics must never invalidate a generated SVG. */
+			try {
+				var info = inspect( svg );
+				get('version').textContent = info.family;
+				box.setAttribute( 'aria-label', info.actual + ' · Generated Aztec symbol' );
+				patch( get('overview'), info.overview );
+				patch( get('metadata'), info.metadata );
+				patch( get('decoded'), info.decoded );
+				get('actual').textContent = info.actual;
+			} catch( e ) {
+				['overview','metadata','decoded'].forEach( function( id ) { get(id).replaceChildren(); });
+				get('actual').textContent = 'Could not inspect SVG. ' + ( e.message || e );
+			}
+			if( contours.checked ) {
+				try {
+					AztecDemoContourPreview( svg );
+				} catch( e ) {
+					get('actual').textContent += ' Contour preview unavailable.';
+				}
+			}
+			tabBody.scrollTop = scroll;
 		},
 
 		inspect = function( svg ) {
