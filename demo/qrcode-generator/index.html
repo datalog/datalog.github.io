@@ -458,39 +458,98 @@
 					,vrb : compact.checked ? 0 : 1
 				}, svg = QRCode( data ), elapsed = performance.now() - time,
 				matrix = svg.viewBox.baseVal.width - 2 * data.pad,
-				info = inspect( svg, matrix ), scroll = tabBody.scrollTop;
+				scroll = tabBody.scrollTop;
 
 				output = new XMLSerializer().serializeToString( svg );
-				if( contours.checked ) QRDemoContourPreview( svg );
 				box.replaceChildren( svg );
 				get('version').textContent = ( matrix - 17 ) / 4;
-				patch( get('overview'), info.overview );
-				patch( get('metadata'), info.metadata );
-				patch( get('decoded'), info.decoded );
-				get('actual').textContent = info.actual;
 				get('matrix').textContent = matrix + ' × ' + matrix;
 				get('size').textContent = ( new Blob( [output] ).size / 1024 ).toFixed( 2 ) + ' KB';
 				get('time').textContent = elapsed.toFixed( 1 ) + ' ms';
 				setStatus( '' );
 				get('scan-note').textContent = data.pad < 4 ? 'A quiet zone of at least 4 modules is recommended for scanning.' : opaque.checked ? 'Use a light background when placing a transparent QR Code.' : 'Use dark modules on a light background for reliable scanning.';
 				hint( data );
-				tabBody.scrollTop = scroll;
 				save.disabled = copySvg.disabled = copyCode.disabled = false;
 			} catch( e ) {
+				box.replaceChildren();
+				['version','matrix','size','time','actual'].forEach( function( id ) { get(id).textContent = '—'; });
+				['overview','metadata','decoded','code'].forEach( function( id ) { get(id).replaceChildren(); });
 				get('count').setAttribute('role', 'alert');
 				get('count').textContent = 'Could not generate QR Code. ' + ( e.message || e );
 				txt.setAttribute('aria-invalid', 'true');
 				setStatus( '' );
+				return;
 			}
+
+			/* Diagnostics must never invalidate a generated SVG. */
+			try {
+				var info = inspect( svg, matrix );
+				patch( get('overview'), info.overview );
+				patch( get('metadata'), info.metadata );
+				patch( get('decoded'), info.decoded );
+				get('actual').textContent = info.actual;
+			} catch( e ) {
+				['overview','metadata','decoded'].forEach( function( id ) { get(id).replaceChildren(); });
+				get('actual').textContent = 'Could not inspect SVG. ' + ( e.message || e );
+			}
+			if( contours.checked ) {
+				try {
+					QRDemoContourPreview( svg );
+				} catch( e ) {
+					get('actual').textContent += ' Contour preview unavailable.';
+				}
+			}
+			tabBody.scrollTop = scroll;
+		},
+
+		/* Scan the generated m/M, h, v, z contours using SVG's nonzero fill rule. */
+		readModules = function( svg, width, height ) {
+
+			var path = svg.lastElementChild.getAttribute('d'),
+			loops = /([mM])(-?\d+)(?:,|(?=-))(-?\d+)((?:[hv]-?\d+)+z)/y,
+			lines = /([hv])(-?\d+)|z/g,
+			stride = width + 1, cells = new Int16Array( stride * height ),
+			x0 = 0, y0 = 0, loop, line, x, y, end, step;
+
+			do {
+				loop = loops.exec( path );
+				if( !loop ) throw new Error('Invalid SVG contour.');
+				if( loop[1] === 'M' ) x0 = y0 = 0;
+				x0 += +loop[2];
+				y0 += +loop[3];
+				x = x0;
+				y = y0;
+
+				while( ( line = lines.exec( loop[4] ) ) ) {
+					if( line[1] === 'h' ) {
+						x += +line[2];
+						continue;
+					}
+					/* Count signed vertical crossings, including the closing edge. */
+					if( !line[1] && x !== x0 && y !== y0 ) throw new Error('Diagonal SVG closure.');
+					end = line[1] ? y + +line[2] : y0;
+					var row = Math.min(y,end), stop = Math.max(y,end);
+					if( x < 0 || x > width || row < 0 || stop > height )
+						throw new Error('SVG contour outside matrix.');
+					step = end > y ? 1 : -1;
+					for( ; row < stop; row++ )
+						cells[ row * stride + x ] += step;
+					y = end;
+				}
+			} while( loops.lastIndex < path.length );
+
+			for( y = 0; y < height; y++ )
+				for( x = 1; x < width; x++ )
+					cells[ y * stride + x ] += cells[ y * stride + x - 1 ];
+
+			return function( x, y ) { return +!!cells[ y * stride + x ]; };
 		},
 
 		inspect = function( svg, size ) {
 
 			/* Read logical modules from the foreground path, independent of color and padding. */
 			var overview = document.createDocumentFragment(), metadata = document.createDocumentFragment(), decodedView = document.createDocumentFragment(), actual,
-			canvas = document.createElement('canvas'), ctx = canvas.getContext('2d'),
-			path = new Path2D( svg.lastElementChild.getAttribute('d') ),
-			pixels, cell = function( x, y ) { return pixels[ ( y * size + x ) * 4 + 3 ] > 127 ? 1 : 0; },
+			cell = readModules( svg, size, size ),
 			a = 0, b = 0, va = 0, vb = 0, i, x, y, dark = 0, version = ( size - 17 ) / 4,
 			bch = function( data, count, polynomial, shift ) {
 				var bits = data;
@@ -504,10 +563,6 @@
 				var target = brief ? overview : metadata;
 				target.appendChild( dt ); target.appendChild( dd );
 			};
-
-			canvas.width = canvas.height = size;
-			ctx.fill( path );
-			pixels = ctx.getImageData( 0, 0, size, size ).data;
 
 			for( i = 0; i < 6; i++ ) a |= cell( 8, i ) << i;
 			a |= cell( 8, 7 ) << 6 | cell( 8, 8 ) << 7 | cell( 7, 8 ) << 8;
